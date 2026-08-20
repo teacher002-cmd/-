@@ -1,0 +1,1561 @@
+import React, { useState, useEffect, useRef, Component } from 'react';
+import { 
+  Lock, FileText, Upload, BookOpen, Clock, ChevronRight, Save, Trash2, 
+  Download, Sparkles, CheckCircle2, HelpCircle, AlertCircle, RefreshCw, 
+  Eye, ArrowLeft, Send, Award, FileSpreadsheet, Image as ImageIcon, UserCheck, ShieldAlert, X, Wifi, WifiOff, Plus, RotateCcw, ExternalLink
+} from 'lucide-react';
+
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  onSnapshot, 
+  query, 
+  orderBy, 
+  deleteDoc, 
+  doc, 
+  serverTimestamp,
+  initializeFirestore,
+  memoryLocalCache
+} from 'firebase/firestore';
+
+// 선생님의 파이어베이스 키 설정 정보
+const firebaseConfig = {
+  apiKey: "AIzaSyAqNP5eUPK9Gn9JUeuAcy8GL5yeIXeadXA",
+  authDomain: "myeongho-korean-3grade.firebaseapp.com",
+  projectId: "myeongho-korean-3grade",
+  storageBucket: "myeongho-korean-3grade.firebasestorage.app",
+  messagingSenderId: "738955245725",
+  appId: "1:738955245725:web:83d143430d4886a271bc74",
+  measurementId: "G-JLVV5TH023"
+};
+
+const memoryStorage = {};
+
+// 완전 무적 Storage 읽기/쓰기 도우미 (QuotaExceededError 및 학교 보안 정책 원천 차단)
+const safeStorage = {
+  getItem: (key) => {
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        const item = window.sessionStorage.getItem(key) || window.localStorage?.getItem(key);
+        if (item) return item;
+      }
+    } catch (e) {
+      console.warn("Storage access restricted:", e);
+    }
+    return memoryStorage[key] || null;
+  },
+  setItem: (key, val) => {
+    memoryStorage[key] = val;
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.setItem(key, val);
+      }
+    } catch (e) {
+      // Storage quota exceeded or disabled by school policy
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(key, val);
+        }
+      } catch (err) {}
+    }
+  },
+  removeItem: (key) => {
+    delete memoryStorage[key];
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.removeItem(key);
+        window.localStorage?.removeItem(key);
+      }
+    } catch (e) {}
+  }
+};
+
+// 파이어베이스 DB 안전 초기화 (학교 관리형 태블릿 IndexedDB 차단 에러 방지)
+let db = null;
+let isFirebaseEnabled = false;
+try {
+  if (firebaseConfig.apiKey && firebaseConfig.apiKey !== "YOUR_FIREBASE_API_KEY") {
+    const app = initializeApp(firebaseConfig);
+    // memoryLocalCache를 사용하여 학교 기기의 IndexedDB 보안 차단 에러를 원천 회피
+    db = initializeFirestore(app, {
+      localCache: memoryLocalCache()
+    });
+    isFirebaseEnabled = true;
+  }
+} catch (e) {
+  try {
+    const app = initializeApp(firebaseConfig);
+    db = getFirestore(app);
+    isFirebaseEnabled = true;
+  } catch (err) {
+    console.warn("Firebase 완전 차단 환경: 로컬 안전 모드로 동작합니다.", err);
+  }
+}
+
+const TEACHER_PASS = '8902';
+const STUDENT_TEXT_SESSION_KEY = 'gosaen_student_text_v3';
+const STUDENT_IMG_SESSION_KEY = 'gosaen_student_img_v3';
+
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error, errorInfo) {
+    console.error("앱 실행 중 에러 감지 및 복구:", error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-stone-100 flex items-center justify-center p-4 text-center font-sans">
+          <div className="bg-white p-6 rounded-2xl shadow-lg max-w-sm w-full space-y-4 border border-stone-200">
+            <AlertCircle className="w-12 h-12 text-amber-600 mx-auto" />
+            <h2 className="text-lg font-bold text-stone-900">화면 복구 및 안전 시작</h2>
+            <p className="text-xs text-stone-600 leading-relaxed">
+              기기 보안 설정으로 인해 화면 전환이 발생했습니다.<br />아래 버튼을 누르면 작성 중이던 내용이 안전하게 유지됩니다.
+            </p>
+            <button
+              onClick={() => {
+                this.setState({ hasError: false });
+              }}
+              className="w-full py-3 bg-stone-900 text-white font-bold text-xs rounded-xl shadow hover:bg-stone-800 transition"
+            >
+              탐구 계속하기
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const INITIAL_MOCK_STUDENTS = [
+  {
+    id: '30101',
+    studentId: '30101',
+    passages: ['https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?auto=format&fit=crop&w=600&q=80'],
+    logs: [
+      { step: 1, question: '지문에서 다루는 핵심 주제와 논지는 무엇인가?', answer: '본 지문은 인간 삶의 고독과 유교적 덕목의 조화를 주제로 다루고 있습니다.', qTime: 45, aTime: 120 },
+      { step: 2, question: '핵심 어휘가 지닌 상징적 의미와 구성의 효과는?', answer: '대나무와 바람 등의 시어를 통해 화자의 지조와 시련에 굴하지 않는 의지를 효과적으로 형상화합니다.', qTime: 60, aTime: 180 },
+      { step: 3, question: '이 탐구 내용이 주는 현대적 시사점은 무엇인가?', answer: '타인의 시선에 휘둘리지 않고 자신만의 가치관을 지키는 태도가 현대 사회에서도 필요함을 시사합니다.', qTime: 50, aTime: 210 }
+    ],
+    reflectionHelpful: true,
+    essay: '지문 탐구를 통해 핵심 주제와 제재의 의미를 다각도로 파악할 수 있었습니다.\n\n특히 꼬리를 무는 연쇄 질문을 통해 단순 내용 이해에 그치지 않고 현대적 가치관으로 확장하여 심화적으로 이해하게 되었습니다.\n\n고전 탐구 활동을 통해 고전 작품이 지닌 시대적 지혜와 가치를 배울 수 있었습니다.',
+    submittedAt: '2026-08-01 14:20',
+    securityLogs: []
+  }
+];
+
+function MainApp() {
+  const [mode, setMode] = useState('student'); // 'student' | 'teacher'
+  const [isTeacherAuthed, setIsTeacherAuthed] = useState(false);
+  const [teacherPassInput, setTeacherPassInput] = useState('');
+  const [authError, setAuthError] = useState('');
+
+  // 1. 복원 가능한 학생 '텍스트 데이터' (용량이 적어 절대 날아가지 않음)
+  const savedTextSession = React.useMemo(() => {
+    const raw = safeStorage.getItem(STUDENT_TEXT_SESSION_KEY);
+    if (raw) {
+      try { return JSON.parse(raw); } catch (e) { return null; }
+    }
+    return null;
+  }, []);
+
+  // 2. 복원 가능한 학생 '이미지 데이터'
+  const savedImgSession = React.useMemo(() => {
+    const raw = safeStorage.getItem(STUDENT_IMG_SESSION_KEY);
+    if (raw) {
+      try { return JSON.parse(raw); } catch (e) { return [null, null]; }
+    }
+    return [null, null];
+  }, []);
+
+  // Student workflow states
+  const [studentId, setStudentId] = useState(savedTextSession?.studentId || '');
+  const [passageImgs, setPassageImgs] = useState(savedImgSession || [null, null]);
+  const [inputError, setInputError] = useState('');
+  const [activityStage, setActivityStage] = useState(savedTextSession?.activityStage || 'home');
+
+  // Q&A logic state
+  const [currentStep, setCurrentStep] = useState(savedTextSession?.currentStep || 1);
+  const [subPhase, setSubPhase] = useState(savedTextSession?.subPhase || 'question');
+  const [currentQuestion, setCurrentQuestion] = useState(savedTextSession?.currentQuestion || '');
+  const [currentAnswer, setCurrentAnswer] = useState(savedTextSession?.currentAnswer || '');
+  const [qaLogs, setQaLogs] = useState(savedTextSession?.qaLogs || []);
+  
+  // Timers
+  const [timeLeft, setTimeLeft] = useState(savedTextSession?.timeLeft || 120);
+  const [isTimerRunning, setIsTimerRunning] = useState(savedTextSession?.isTimerRunning || false);
+  const timerRef = useRef(null);
+
+  // Gemini AI Helper state
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiHints, setAiHints] = useState([]);
+
+  // Self reflection & Essay
+  const [isHelpful, setIsHelpful] = useState(savedTextSession?.isHelpful ?? null);
+  const [essayText, setEssayText] = useState(savedTextSession?.essayText || '');
+  const [essayFeedback, setEssayFeedback] = useState(savedTextSession?.essayFeedback || '');
+  const [essayFeedbackLoading, setEssayFeedbackLoading] = useState(false);
+
+  // Teacher Dashboard Storage state
+  const [submittedList, setSubmittedList] = useState(() => {
+    const saved = safeStorage.getItem('gosaen_eval_submissions');
+    return saved ? JSON.parse(saved) : INITIAL_MOCK_STUDENTS;
+  });
+  const [selectedStudentModal, setSelectedStudentModal] = useState(null);
+  const [searchFilter, setSearchFilter] = useState('');
+
+  // Notification Banner Modal
+  const [notice, setNotice] = useState(null);
+
+  // --- [성능 최적화] 입력 시 먹통(프리징) 현상 방지를 위한 Ref ---
+  const sessionStateRef = useRef({
+    studentId, activityStage, currentStep, subPhase,
+    currentQuestion, currentAnswer, qaLogs, timeLeft,
+    isTimerRunning, isHelpful, essayText, essayFeedback
+  });
+
+  // 상태가 변경될 때마다 Ref만 업데이트 (리렌더링 유발 안 함)
+  useEffect(() => {
+    sessionStateRef.current = {
+      studentId, activityStage, currentStep, subPhase,
+      currentQuestion, currentAnswer, qaLogs, timeLeft,
+      isTimerRunning, isHelpful, essayText, essayFeedback
+    };
+  }, [studentId, activityStage, currentStep, subPhase, currentQuestion, currentAnswer, qaLogs, timeLeft, isTimerRunning, isHelpful, essayText, essayFeedback]);
+  // --------------------------------------------------------
+
+  // 인앱 브라우저 체크
+  const isInAppBrowser = React.useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || navigator.vendor || '';
+    return /KAKAOTALK|NAVER|FB|Instagram|Line|Classroom/i.test(ua);
+  }, []);
+
+  // 핵심: 텍스트 데이터와 이미지 데이터를 완전히 분리하여 회전/새로고침 시 용량 초과로 날아가는 현상 100% 방지
+  useEffect(() => {
+    if (mode === 'student' && activityStage !== 'home' && activityStage !== 'submitted') {
+      const textSessionData = {
+        studentId,
+        activityStage,
+        currentStep,
+        subPhase,
+        currentQuestion,
+        currentAnswer,
+        qaLogs,
+        timeLeft,
+        isTimerRunning,
+        isHelpful,
+        essayText,
+        essayFeedback
+      };
+      // 텍스트 전용 저장 (용량 몇 KB 미만이므로 절대 에러 안 남)
+      safeStorage.setItem(STUDENT_TEXT_SESSION_KEY, JSON.stringify(textSessionData));
+    }
+  }, [
+    mode, studentId, activityStage, currentStep, subPhase, 
+    currentQuestion, currentAnswer, qaLogs, timeLeft, isTimerRunning, 
+    isHelpful, essayText, essayFeedback
+  ]);
+
+  // 이미지 전용 별도 저장
+  useEffect(() => {
+    if (mode === 'student' && (passageImgs[0] || passageImgs[1])) {
+      safeStorage.setItem(STUDENT_IMG_SESSION_KEY, JSON.stringify(passageImgs));
+    }
+  }, [passageImgs, mode]);
+
+  // 화면 회전(orientationchange) 및 창 닫힘 직전 강제 동기화 리스너
+  // 최적화: 의존성 배열을 비워 키보드 입력 시마다 이벤트 리스너가 재등록되는 렉(먹통) 현상 해결
+  useEffect(() => {
+    const handleSync = () => {
+      const state = sessionStateRef.current;
+      if (mode === 'student' && state.activityStage !== 'home' && state.activityStage !== 'submitted') {
+        safeStorage.setItem(STUDENT_TEXT_SESSION_KEY, JSON.stringify(state));
+      }
+    };
+
+    window.addEventListener('orientationchange', handleSync);
+    window.addEventListener('beforeunload', handleSync);
+    return () => {
+      window.removeEventListener('orientationchange', handleSync);
+      window.removeEventListener('beforeunload', handleSync);
+    };
+  }, [mode]);
+
+  useEffect(() => {
+    if (mode === 'teacher' && isTeacherAuthed && isFirebaseEnabled && db) {
+      try {
+        const q = query(collection(db, 'submissions'), orderBy('createdAt', 'desc'));
+        const unsubscribe = onSnapshot(q, (snapshot) => {
+          const firebaseData = snapshot.docs.map(doc => ({
+            id: doc.id,
+            ...doc.data()
+          }));
+          if (firebaseData.length > 0) {
+            setSubmittedList(firebaseData);
+          }
+        }, (err) => {
+          console.error("Firestore 수합 구독 실패:", err);
+        });
+        return () => unsubscribe();
+      } catch (err) {
+        console.error("Firestore 연결 오류:", err);
+      }
+    }
+  }, [mode, isTeacherAuthed]);
+
+  useEffect(() => {
+    if (isTimerRunning && timeLeft > 0) {
+      timerRef.current = setInterval(() => {
+        setTimeLeft((prev) => prev - 1);
+      }, 1000);
+    } else if (timeLeft === 0 && isTimerRunning) {
+      setIsTimerRunning(false);
+      setNotice({
+        type: 'warning',
+        title: '⏰ 제한시간 종료',
+        message: subPhase === 'question' 
+          ? '질문 작성 시간이 초과되었습니다. 작성된 내용으로 답변을 진행해 주세요.' 
+          : '답변 작성 시간이 초과되었습니다. 작성된 내용을 정리하여 다음으로 넘어가 주세요.'
+      });
+    }
+    return () => clearInterval(timerRef.current);
+  }, [isTimerRunning, timeLeft, subPhase]);
+
+  const handleFileUpload = (index, e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      setInputError('이미지 파일(JPG, PNG 등)만 업로드할 수 있습니다.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => {
+      setInputError('사진을 읽는 중 오류가 발생했습니다. 다시 시도해 주세요.');
+    };
+
+    reader.onload = (event) => {
+      const rawDataUrl = event.target.result;
+      const img = new Image();
+      
+      img.onerror = () => {
+        setPassageImgs((prev) => {
+          const next = [...prev];
+          next[index] = rawDataUrl;
+          return next;
+        });
+        setInputError('');
+      };
+
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          let width = img.width;
+          let height = img.height;
+          const MAX_SIZE = 600; // 초경량 압축 (용량 100KB 이하로 다운)
+
+          if (width > height) {
+            if (width > MAX_SIZE) {
+              height *= MAX_SIZE / width;
+              width = MAX_SIZE;
+            }
+          } else {
+            if (height > MAX_SIZE) {
+              width *= MAX_SIZE / height;
+              height = MAX_SIZE;
+            }
+          }
+
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+
+          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.5);
+          
+          setPassageImgs((prev) => {
+            const next = [...prev];
+            next[index] = compressedDataUrl;
+            return next;
+          });
+          setInputError('');
+        } catch (err) {
+          setPassageImgs((prev) => {
+            const next = [...prev];
+            next[index] = rawDataUrl;
+            return next;
+          });
+          setInputError('');
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const removePassageImg = (index) => {
+    setPassageImgs((prev) => {
+      const next = [...prev];
+      next[index] = null;
+      return next;
+    });
+  };
+
+  const startStudentActivity = () => {
+    if (!studentId || !studentId.trim()) {
+      setInputError('학번을 정확히 입력해 주세요. (예: 30101)');
+      return;
+    }
+    const uploadedCount = passageImgs.filter(Boolean).length;
+    if (uploadedCount === 0) {
+      setInputError('지문 사진을 최소 1장 이상 업로드해 주세요.');
+      return;
+    }
+    
+    setInputError('');
+    setCurrentStep(1);
+    setSubPhase('question');
+    setQaLogs([]);
+    setTimeLeft(120);
+    setIsTimerRunning(true);
+    setActivityStage('qna');
+  };
+
+  const fetchGeminiQuestionHints = async () => {
+    setAiLoading(true);
+    setAiHints([]);
+    try {
+      const systemInstruction = `당신은 고등학교 국어 교사입니다. 학생이 고전 지문을 읽고 깊이 있게 탐구할 수 있는 질문 발상 힌트 3가지를 한국어로 간결하게 제공해 주세요.`;
+      
+      const userPrompt = currentStep === 1 
+        ? `고전 지문에서 핵심 주제, 중심 개념, 시대적 배경 또는 주요 논지와 관련된 심화 질문 예시 3가지를 만들어주세요.`
+        : `이전 질문: "${qaLogs[qaLogs.length - 1]?.question}" 에 대한 이전 답변: "${qaLogs[qaLogs.length - 1]?.answer}". 이 답변에서 더 깊이 파고들 수 있는 연쇄 질문 예시 3가지를 제시해 주세요.`;
+
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: userPrompt }] }],
+          systemInstruction: { parts: [{ text: systemInstruction }] }
+        })
+      });
+
+      const data = await response.json();
+      const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (responseText) {
+        const lines = responseText.split('\n').filter(line => line.trim().length > 5);
+        setAiHints(lines.slice(0, 3));
+      } else {
+        setAiHints([
+          '1. 지문에서 다루는 핵심 개념이나 주제의 본질은 무엇인가?',
+          '2. 중심 제재나 핵심 어휘가 지닌 의미와 역할은 무엇인가?',
+          '3. 이 지문의 내용이 현대 사회나 삶에 주는 시사점은 무엇인가?'
+        ]);
+      }
+    } catch (err) {
+      setAiHints([
+        '• 질문 힌트 1: 지문의 핵심 개념 및 중심 논지 파악하기',
+        '• 질문 힌트 2: 대상에 대한 관점이나 논리적 구성의 특이점 질문하기',
+        '• 질문 힌트 3: 지문 속 시대적 배경이나 상황적 맥락의 역할 물어보기'
+      ]);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleQuestionSubmit = () => {
+    if (!currentQuestion.trim()) {
+      setNotice({ type: 'alert', title: '입력 확인', message: '질문을 입력해 주세요.' });
+      return;
+    }
+    setSubPhase('answer');
+    setTimeLeft(300);
+    setIsTimerRunning(true);
+  };
+
+  const handleAnswerSubmit = () => {
+    if (!currentAnswer.trim()) {
+      setNotice({ type: 'alert', title: '입력 확인', message: '답변을 입력해 주세요.' });
+      return;
+    }
+
+    const newLog = {
+      step: currentStep,
+      question: currentQuestion,
+      answer: currentAnswer,
+      qTime: 120 - (subPhase === 'question' ? timeLeft : 0),
+      aTime: 300 - timeLeft
+    };
+
+    const updatedLogs = [...qaLogs, newLog];
+    setQaLogs(updatedLogs);
+    setCurrentQuestion('');
+    setCurrentAnswer('');
+    setAiHints([]);
+
+    if (currentStep < 3) {
+      setCurrentStep(prev => prev + 1);
+      setSubPhase('question');
+      setTimeLeft(120);
+      setIsTimerRunning(true);
+    } else if (currentStep === 3) {
+      setIsTimerRunning(false);
+      setActivityStage('branching');
+    } else {
+      setIsTimerRunning(false);
+      generateEssayGuide(updatedLogs);
+      setActivityStage('essay_guide');
+    }
+  };
+
+  const handleBranchChoice = (helpful) => {
+    setIsHelpful(helpful);
+    if (helpful) {
+      generateEssayGuide(qaLogs);
+      setActivityStage('essay_guide');
+    } else {
+      setCurrentStep(4);
+      setSubPhase('question');
+      setTimeLeft(120);
+      setIsTimerRunning(true);
+      setActivityStage('qna');
+      setNotice({
+        type: 'info',
+        title: '보충 심화 질문 진행',
+        message: '작품의 주제를 더 깊이 이해할 수 있도록 꼬리 질문 1회를 추가로 진행합니다.'
+      });
+    }
+  };
+
+  const generateEssayGuide = (logs) => {
+    fetchEssayFeedback(logs);
+  };
+
+  const fetchEssayFeedback = async (logs) => {
+    setEssayFeedbackLoading(true);
+    setEssayFeedback('');
+    try {
+      const logSummary = logs.map((l, i) => `[질문 ${i+1}] ${l.question}\n[답변 ${i+1}] ${l.answer}`).join('\n\n');
+      const systemInstruction = `당신은 고등학교 국어 교사입니다. 학생이 작성한 고전 지문 탐구 꼬리 질문과 답변을 분석하여 에세이 작성 가이드를 제시합니다.
+
+[작성 규칙]
+1. 이모지나 특수문자(✨, ★, ▶, • 등)를 사용하지 마세요.
+2. 서론, 본문, 결론 3단계로 구분하여 핵심 내용만 명확히 제시하세요.
+3. 학생이 쓴 질문과 답변의 요점만 집어 깔끔하게 정리하세요.`;
+      
+      const userPrompt = `학생이 작성한 탐구 질문 및 답변입니다:\n\n${logSummary}\n\n위 내용을 바탕으로 서론, 본문, 결론 가이드를 정리해 주세요.`;
+
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: userPrompt }] }],
+          systemInstruction: { parts: [{ text: systemInstruction }] }
+        })
+      });
+
+      const data = await response.json();
+      const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (responseText) {
+        setEssayFeedback(responseText);
+      } else {
+        setEssayFeedback(
+          `서론: 첫 질문에서 제기한 지문의 핵심 문제의식과 탐구 동기를 간결하게 제시하세요.\n\n본문: 연쇄 질문과 답변에서 도출한 중심 개념의 의미와 주요 논지 해석을 본인 답변 중심으로 연결하세요.\n\n결론: 탐구를 통해 새롭게 도출한 지문의 주제 의식과 본인의 소감을 성찰하며 마무리하세요.`
+        );
+      }
+    } catch (err) {
+      setEssayFeedback(
+        `서론: 첫 질문에서 제기한 지문의 핵심 문제의식과 탐구 동기를 간결하게 제시하세요.\n\n본문: 연쇄 질문과 답변에서 도출한 중심 개념의 의미와 주요 논지 해석을 본인 답변 중심으로 연결하세요.\n\n결론: 탐구를 통해 새롭게 도출한 지문의 주제 의식과 본인의 소감을 성찰하며 마무리하세요.`
+      );
+    } finally {
+      setEssayFeedbackLoading(false);
+    }
+  };
+
+  const handleFinalSubmission = async () => {
+    if (!essayText.trim()) {
+      setNotice({ type: 'alert', title: '입력 확인', message: '성찰 에세이 내용을 입력해 주세요.' });
+      return;
+    }
+
+    const validPassages = passageImgs.filter(Boolean);
+
+    const newSubmission = {
+      studentId: studentId.trim(),
+      passages: validPassages,
+      passage: validPassages[0] || null,
+      logs: qaLogs,
+      reflectionHelpful: isHelpful,
+      essay: essayText,
+      submittedAt: new Date().toLocaleString('ko-KR', { hour12: false }),
+      securityLogs: []
+    };
+
+    if (isFirebaseEnabled && db) {
+      try {
+        await addDoc(collection(db, 'submissions'), {
+          ...newSubmission,
+          createdAt: serverTimestamp()
+        });
+      } catch (err) {
+        console.error("Firestore 제출 저장 실패:", err);
+      }
+    }
+
+    setSubmittedList(prev => [{ ...newSubmission, id: Date.now().toString() }, ...prev.filter(s => s.studentId !== studentId)]);
+    
+    safeStorage.removeItem(STUDENT_TEXT_SESSION_KEY);
+    safeStorage.removeItem(STUDENT_IMG_SESSION_KEY);
+    setActivityStage('submitted');
+  };
+
+  const resetSessionManually = () => {
+    safeStorage.removeItem(STUDENT_TEXT_SESSION_KEY);
+    safeStorage.removeItem(STUDENT_IMG_SESSION_KEY);
+    setStudentId('');
+    setPassageImgs([null, null]);
+    setQaLogs([]);
+    setEssayText('');
+    setEssayFeedback('');
+    setActivityStage('home');
+  };
+
+  const exportToCSV = () => {
+    if (submittedList.length === 0) {
+      setNotice({ type: 'info', title: '데이터 없음', message: '다운로드할 학생 제출 내역이 없습니다.' });
+      return;
+    }
+
+    let csvContent = "\uFEFF학번,제출시간,도움여부,지문사진수,질문수,첫번째질문,첫번째답변,최종성찰글\n";
+    submittedList.forEach(s => {
+      const firstQ = `"${(s.logs[0]?.question || '').replace(/"/g, '""')}"`;
+      const firstA = `"${(s.logs[0]?.answer || '').replace(/"/g, '""')}"`;
+      const essay = `"${(s.essay || '').replace(/"/g, '""')}"`;
+      const helpfulStr = s.reflectionHelpful === true ? '도움됨' : s.reflectionHelpful === false ? '보충진행' : '미응답';
+      const imgCount = (s.passages || (s.passage ? [s.passage] : [])).length;
+      
+      csvContent += `${s.studentId},${s.submittedAt},${helpfulStr},${imgCount},${s.logs.length},${firstQ},${firstA},${essay}\n`;
+    });
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `고전읽기_수행평가_수합_${new Date().toISOString().slice(0,10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const formatTime = (seconds) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  return (
+    <div className="min-h-screen bg-amber-50/40 font-sans text-stone-800 flex flex-col justify-between">
+      {/* Notice Banner for In-App Browsers */}
+      {isInAppBrowser && (
+        <div className="bg-amber-800 text-white text-xs px-4 py-2 font-bold flex items-center justify-between shadow-md">
+          <span className="flex items-center gap-1.5">
+            <ExternalLink className="w-4 h-4 flex-shrink-0" />
+            앱 내부 브라우저로 접속 중입니다. 화면 회전 시 우측 상단 메뉴에서 'Safari/Chrome으로 열기'를 권장합니다.
+          </span>
+        </div>
+      )}
+
+      {/* Notice Modal */}
+      {notice && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl space-y-4 text-center border border-stone-200">
+            <h3 className="font-bold text-lg text-stone-900">{notice.title}</h3>
+            <p className="text-xs text-stone-600 leading-relaxed">{notice.message}</p>
+            <button
+              onClick={() => setNotice(null)}
+              className="w-full py-2.5 bg-stone-900 text-white text-xs font-bold rounded-xl hover:bg-stone-800 transition"
+            >
+              확인
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Selected Student Detail Modal */}
+      {selectedStudentModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <div>
+                <h3 className="font-black text-lg text-stone-900">학번: {selectedStudentModal.studentId} 제출 상세</h3>
+                <p className="text-xs text-stone-400">제출 시간: {selectedStudentModal.submittedAt}</p>
+              </div>
+              <button 
+                onClick={() => setSelectedStudentModal(null)}
+                className="p-1.5 hover:bg-stone-100 rounded-full text-stone-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {((selectedStudentModal.passages && selectedStudentModal.passages.length > 0) || selectedStudentModal.passage) && (
+              <div className="space-y-2">
+                <span className="text-xs font-bold text-stone-700">📸 학생 촬영 지문 사진</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-60 overflow-y-auto rounded-xl border p-2 bg-stone-50">
+                  {(selectedStudentModal.passages || [selectedStudentModal.passage]).filter(Boolean).map((imgUrl, idx) => (
+                    <div key={idx} className="bg-white p-2 border rounded-lg shadow-sm text-center">
+                      <span className="text-[10px] font-bold text-stone-400 block mb-1">지문 사진 {idx + 1}</span>
+                      <img src={imgUrl} alt={`지문 ${idx + 1}`} className="max-h-44 mx-auto object-contain" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <span className="text-xs font-bold text-amber-900">📜 꼬리 질문 탐구 과정 ({selectedStudentModal.logs.length}단계)</span>
+              <div className="space-y-2 text-xs">
+                {selectedStudentModal.logs.map((log) => (
+                  <div key={log.step} className="p-3 bg-amber-50/50 rounded-xl border border-amber-200 space-y-1">
+                    <p className="font-bold text-amber-950">Q{log.step}. {log.question}</p>
+                    <p className="text-stone-700 pl-2 border-l-2 border-amber-400">A. {log.answer}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-xs font-bold text-stone-700">✍️ 최종 성찰 에세이</span>
+              <div className="p-3 bg-stone-50 rounded-xl border text-xs leading-relaxed whitespace-pre-line text-stone-800 select-text">
+                {selectedStudentModal.essay}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="bg-white border-b border-stone-200 sticky top-0 z-30 shadow-sm">
+        <div className="max-w-4xl mx-auto px-4 py-3 flex justify-between items-center">
+          <div className="flex items-center space-x-3">
+            <BookOpen className="w-6 h-6 text-amber-800" />
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="font-extrabold text-stone-900 text-lg leading-tight">꼬리를 무는 고전 탐구</h1>
+                {isFirebaseEnabled ? (
+                  <span className="inline-flex items-center gap-1 bg-emerald-100 text-emerald-800 text-[10px] px-2 py-0.5 rounded-full font-bold">
+                    <Wifi className="w-3 h-3 text-emerald-600" /> 동기화 작동중
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 bg-stone-100 text-stone-600 text-[10px] px-2 py-0.5 rounded-full font-semibold">
+                    <WifiOff className="w-3 h-3 text-stone-400" /> 안전 로컬 모드
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-stone-500 font-medium">고3 국어 고전읽기 수행평가</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {mode === 'student' && activityStage !== 'home' && activityStage !== 'submitted' && (
+              <button
+                onClick={resetSessionManually}
+                title="처음부터 다시 작성하기"
+                className="p-2 text-stone-400 hover:text-stone-700 bg-stone-100 rounded-lg transition"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )}
+
+            <button
+              onClick={() => {
+                if (mode === 'student') {
+                  setMode('teacher');
+                } else {
+                  setMode('student');
+                  setIsTeacherAuthed(false);
+                }
+              }}
+              className="flex items-center space-x-1.5 px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold rounded-lg border border-stone-200 transition"
+            >
+              {mode === 'student' ? (
+                <>
+                  <Lock className="w-3.5 h-3.5 text-stone-600" />
+                  <span>교사 지원 모드</span>
+                </>
+              ) : (
+                <>
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>학생 화면으로 돌아가기</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="max-w-4xl mx-auto px-4 py-6 flex-1 w-full">
+
+        {/* TEACHER MODE VIEW */}
+        {mode === 'teacher' && (
+          <div className="space-y-6">
+            {!isTeacherAuthed ? (
+              <div className="bg-white rounded-2xl p-8 max-w-md mx-auto shadow-lg border border-stone-200 text-center space-y-5">
+                <div className="w-12 h-12 bg-amber-100 rounded-full flex items-center justify-center mx-auto text-amber-800">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <div>
+                  <h2 className="text-xl font-bold text-stone-900">교사 전용 데이터 시트</h2>
+                  <p className="text-xs text-stone-500 mt-1">학생 제출 목록을 관리하려면 비밀번호를 입력하세요.</p>
+                </div>
+
+                <div className="space-y-3">
+                  <input
+                    type="password"
+                    placeholder="교사 비밀번호 입력"
+                    value={teacherPassInput}
+                    onChange={(e) => {
+                      setTeacherPassInput(e.target.value);
+                      setAuthError('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        if (teacherPassInput === TEACHER_PASS) {
+                          setIsTeacherAuthed(true);
+                          setAuthError('');
+                        } else {
+                          setAuthError('비밀번호가 올바르지 않습니다.');
+                        }
+                      }
+                    }}
+                    className="w-full text-center px-4 py-3 rounded-xl border border-stone-300 focus:ring-2 focus:ring-amber-800 outline-none font-bold tracking-widest text-lg"
+                  />
+                  {authError && <p className="text-xs text-red-600 font-semibold">{authError}</p>}
+
+                  <button
+                    onClick={() => {
+                      if (teacherPassInput === TEACHER_PASS) {
+                        setIsTeacherAuthed(true);
+                        setAuthError('');
+                      } else {
+                        setAuthError('비밀번호가 올바르지 않습니다.');
+                      }
+                    }}
+                    className="w-full bg-amber-800 hover:bg-amber-900 text-white font-bold py-3 rounded-xl transition shadow-sm"
+                  >
+                    인증하기
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-white rounded-2xl shadow-sm border border-stone-200 p-6 space-y-6">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-stone-100 pb-4">
+                  <div>
+                    <h2 className="text-xl font-bold text-stone-900 flex items-center gap-2">
+                      <FileSpreadsheet className="w-6 h-6 text-emerald-600" />
+                      실시간 학생 수합 시트
+                    </h2>
+                    <p className="text-xs text-stone-500 mt-1">
+                      총 <span className="font-bold text-amber-800">{submittedList.length}</span>명의 학생이 수행평가를 완료했습니다.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={exportToCSV}
+                      className="flex items-center space-x-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow transition"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Excel / CSV 다운로드</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <input
+                    type="text"
+                    placeholder="학번 검색 (예: 30101)..."
+                    value={searchFilter}
+                    onChange={(e) => setSearchFilter(e.target.value)}
+                    className="px-3 py-2 border border-stone-300 rounded-xl text-xs w-full max-w-xs focus:ring-2 focus:ring-amber-800 outline-none"
+                  />
+                  <span className="text-xs text-stone-400">
+                    비밀번호 인증 완료
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-xl border border-stone-200">
+                  <table className="w-full text-xs text-left text-stone-700">
+                    <thead className="bg-stone-50 border-b border-stone-200 font-bold text-stone-600 uppercase">
+                      <tr>
+                        <th className="px-4 py-3">학번</th>
+                        <th className="px-4 py-3">지문 사진</th>
+                        <th className="px-4 py-3">질문 단계</th>
+                        <th className="px-4 py-3">제출 시간</th>
+                        <th className="px-4 py-3 text-right">상세보기 / 삭제</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {submittedList
+                        .filter(s => s.studentId.includes(searchFilter))
+                        .map((student) => {
+                          const pCount = (student.passages || (student.passage ? [student.passage] : [])).length;
+
+                          return (
+                            <tr key={student.id} className="hover:bg-amber-50/20 transition">
+                              <td className="px-4 py-3 font-bold text-stone-900">{student.studentId}</td>
+                              <td className="px-4 py-3">
+                                {pCount > 0 ? (
+                                  <span className="inline-flex items-center text-emerald-700 font-semibold gap-1 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                                    <ImageIcon className="w-3 h-3" /> {pCount}장 첨부됨
+                                  </span>
+                                ) : (
+                                  <span className="text-stone-400">없음</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 font-semibold text-amber-900">
+                                {student.logs.length}단계 질문
+                              </td>
+                              <td className="px-4 py-3 text-stone-500">{student.submittedAt}</td>
+                              <td className="px-4 py-3 text-right space-x-2">
+                                <button
+                                  onClick={() => setSelectedStudentModal(student)}
+                                  className="px-2.5 py-1 bg-stone-800 text-white rounded-lg hover:bg-stone-900 font-semibold"
+                                >
+                                  보기
+                                </button>
+                                <button
+                                  onClick={async () => {
+                                    if (isFirebaseEnabled && db && student.id) {
+                                      try {
+                                        await deleteDoc(doc(db, 'submissions', student.id));
+                                      } catch (err) {
+                                        console.error("삭제 실패:", err);
+                                      }
+                                    }
+                                    setSubmittedList(prev => prev.filter(item => item.id !== student.id));
+                                  }}
+                                  className="px-2.5 py-1 bg-red-100 text-red-700 rounded-lg hover:bg-red-200 font-semibold"
+                                >
+                                  삭제
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {submittedList.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="text-center py-8 text-stone-400">
+                            아직 제출된 학생 데이터가 없습니다.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* STUDENT MODE VIEW */}
+        {mode === 'student' && (
+          <div className="space-y-6">
+
+            {/* STAGE 1: HOME & SETUP */}
+            {activityStage === 'home' && (
+              <div className="bg-white rounded-2xl shadow-sm border border-stone-200 p-6 md:p-8 space-y-6">
+                <div className="text-center space-y-2 border-b border-stone-100 pb-4">
+                  <span className="bg-amber-100 text-amber-900 text-xs font-bold px-3 py-1 rounded-full inline-block">
+                    수능특강 / 수능완성 고전 탐구
+                  </span>
+                  <h2 className="text-2xl font-black text-stone-900">질문으로 깊이 읽는 고전 탐구</h2>
+                  <p className="text-xs text-stone-500 max-w-md mx-auto">
+                    교재에서 지문 사진을 직접 촬영하여 업로드(최대 2장)한 후, 꼬리를 무는 질문 3개를 연속으로 만들며 깊이 있게 이해해 봅시다.
+                  </p>
+                </div>
+
+                <div className="space-y-5 max-w-lg mx-auto">
+                  <div>
+                    <label className="block text-xs font-extrabold text-stone-700 mb-1">
+                      1. 학번 입력 <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="예: 30101 (3학년 1반 1번)"
+                      value={studentId}
+                      autoComplete="off"
+                      spellCheck="false"
+                      onChange={(e) => {
+                        setStudentId(e.target.value);
+                        setInputError('');
+                      }}
+                      className="w-full p-3 bg-stone-50 border border-stone-300 rounded-xl focus:ring-2 focus:ring-amber-800 outline-none text-sm font-semibold select-text"
+                    />
+                  </div>
+
+                  {/* 지문 사진 업로드 영역 */}
+                  <div>
+                    <label className="block text-xs font-extrabold text-stone-700 mb-2">
+                      2. 지문 사진 촬영/업로드 (최대 2장) <span className="text-red-500">*</span>
+                    </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {/* 사진 1 */}
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-bold text-stone-600 block">지문 사진 1 <span className="text-red-500">*</span></span>
+                        {passageImgs[0] ? (
+                          <div className="relative border-2 border-emerald-500 bg-emerald-50/40 rounded-xl p-3 text-center">
+                            <button
+                              onClick={() => removePassageImg(0)}
+                              className="absolute top-2 right-2 p-1 bg-red-100 hover:bg-red-200 text-red-700 rounded-full z-20"
+                              title="사진 삭제"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="inline-block px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded mb-2">
+                              ✓ 업로드 완료
+                            </span>
+                            <div className="h-36 overflow-hidden rounded-lg border border-stone-200 bg-white shadow-inner flex items-center justify-center p-1">
+                              <img src={passageImgs[0]} alt="지문 1" className="max-h-32 object-contain mx-auto" />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="relative flex flex-col items-center justify-center border-2 border-dashed border-stone-300 rounded-xl p-6 text-center cursor-pointer hover:border-amber-600 transition bg-stone-50 hover:bg-amber-50/30 h-44 overflow-hidden group">
+                            <Upload className="mb-1 text-stone-400 w-6 h-6 group-hover:text-amber-600 transition-colors" />
+                            <span className="text-xs font-semibold text-stone-700 block relative z-0">사진 1 촬영/선택</span>
+                            <span className="text-[10px] text-stone-400 mt-0.5 block relative z-0">여기를 눌러주세요</span>
+                            <input 
+                              type="file" 
+                              accept="image/*" 
+                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" 
+                              onChange={(e) => handleFileUpload(0, e)} 
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 사진 2 */}
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-bold text-stone-600 block">지문 사진 2 (선택)</span>
+                        {passageImgs[1] ? (
+                          <div className="relative border-2 border-emerald-500 bg-emerald-50/40 rounded-xl p-3 text-center">
+                            <button
+                              onClick={() => removePassageImg(1)}
+                              className="absolute top-2 right-2 p-1 bg-red-100 hover:bg-red-200 text-red-700 rounded-full z-20"
+                              title="사진 삭제"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="inline-block px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded mb-2">
+                              ✓ 업로드 완료
+                            </span>
+                            <div className="h-36 overflow-hidden rounded-lg border border-stone-200 bg-white shadow-inner flex items-center justify-center p-1">
+                              <img src={passageImgs[1]} alt="지문 2" className="max-h-32 object-contain mx-auto" />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="relative flex flex-col items-center justify-center border-2 border-dashed border-stone-300 rounded-xl p-6 text-center cursor-pointer hover:border-amber-600 transition bg-stone-50 hover:bg-amber-50/30 h-44 overflow-hidden group">
+                            <Plus className="mb-1 text-stone-400 w-6 h-6 group-hover:text-amber-600 transition-colors" />
+                            <span className="text-xs font-semibold text-stone-700 block relative z-0">사진 2 추가하기</span>
+                            <span className="text-[10px] text-stone-400 mt-0.5 block relative z-0">지문이 길 때 추가</span>
+                            <input 
+                              type="file" 
+                              accept="image/*" 
+                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" 
+                              onChange={(e) => handleFileUpload(1, e)} 
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {inputError && (
+                    <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-600 font-bold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                      <span>{inputError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={startStudentActivity}
+                    className="w-full bg-stone-900 hover:bg-stone-800 text-white font-bold py-4 rounded-xl transition shadow-md flex items-center justify-center space-x-2 text-base"
+                  >
+                    <span>수행평가 탐구 시작하기</span>
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* STAGE 2: CHAINED QNA */}
+            {activityStage === 'qna' && (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                
+                <div className="lg:col-span-1 space-y-4">
+                  <div className="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center text-xs font-bold text-stone-500">
+                      <span>탐구 진행 단계</span>
+                      <span className="text-amber-800 font-black">
+                        {currentStep <= 3 ? `Step ${currentStep} / 3` : '보충 탐구 (Step 4)'}
+                      </span>
+                    </div>
+                    <div className="w-full bg-stone-100 h-2 rounded-full overflow-hidden">
+                      <div
+                        className="bg-amber-800 h-full transition-all duration-300"
+                        style={{ width: `${(currentStep / (currentStep > 3 ? 4 : 3)) * 100}%` }}
+                      ></div>
+                    </div>
+
+                    <div className={`p-3 rounded-xl border flex items-center justify-between ${
+                      timeLeft <= 30 ? 'bg-red-50 border-red-300 text-red-700' : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}>
+                      <div className="flex items-center space-x-2">
+                        <Clock className={`w-4 h-4 ${timeLeft <= 30 ? 'animate-pulse text-red-600' : 'text-amber-800'}`} />
+                        <span className="text-xs font-bold">
+                          {subPhase === 'question' ? '질문 제한시간 (2분)' : '답변 제한시간 (5분)'}
+                        </span>
+                      </div>
+                      <span className="font-mono text-base font-black tracking-wider">
+                        {formatTime(timeLeft)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm space-y-2">
+                    <h3 className="text-xs font-bold text-stone-700 flex items-center justify-between">
+                      <span>📸 내가 찍은 EBS 지문 ({passageImgs.filter(Boolean).length}장)</span>
+                      <span className="text-[10px] text-stone-400">학번: {studentId}</span>
+                    </h3>
+                    <div className="max-h-80 overflow-y-auto rounded-lg border border-stone-200 bg-stone-50 p-1 space-y-2">
+                      {passageImgs.filter(Boolean).map((imgUrl, idx) => (
+                        <div key={idx} className="bg-white p-1 border rounded">
+                          <span className="text-[9px] text-stone-400 font-bold block mb-0.5">사진 {idx + 1}</span>
+                          <img src={imgUrl} alt={`지문 사진 ${idx + 1}`} className="w-full object-contain rounded" />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {qaLogs.length > 0 && (
+                    <div className="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm space-y-3">
+                      <h3 className="text-xs font-bold text-stone-700">📜 이전 꼬리 질문 기록</h3>
+                      <div className="space-y-2 max-h-48 overflow-y-auto text-xs pr-1">
+                        {qaLogs.map((log) => (
+                          <div key={log.step} className="p-2.5 bg-stone-50 rounded-xl border border-stone-200 space-y-1">
+                            <p className="font-bold text-amber-900">질문 {log.step}: {log.question}</p>
+                            <p className="text-stone-600 pl-2 border-l-2 border-amber-300">답변: {log.answer}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="lg:col-span-2 space-y-4">
+                  <div className="bg-white rounded-2xl shadow-sm border border-stone-200 p-6 space-y-6">
+                    
+                    <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+                      <div>
+                        <span className="text-xs font-bold px-2.5 py-0.5 bg-amber-100 text-amber-900 rounded-full">
+                          {currentStep <= 3 ? `질문 ${currentStep}단계` : '보충 추가 질문'}
+                        </span>
+                        <h2 className="text-lg font-bold text-stone-900 mt-1">
+                          {subPhase === 'question' 
+                            ? (currentStep === 1 ? '지문을 읽고 첫 질문 만들기' : '이전 답변에 대한 꼬리 질문 만들기')
+                            : '내가 만든 질문에 직접 답변 작성하기'}
+                        </h2>
+                      </div>
+                    </div>
+
+                    {subPhase === 'question' && (
+                      <div className="space-y-4">
+                        <div className="space-y-2">
+                          <label className="block text-xs font-bold text-stone-700">
+                            {currentStep === 1 
+                              ? '지문 내용 중 의문이 들거나 핵심 주제/논지와 관련된 질문을 작성하세요.' 
+                              : `이전 답변("${qaLogs[qaLogs.length - 1]?.answer.slice(0, 30)}...")에서 꼬리를 무는 연쇄 질문을 만드세요.`}
+                          </label>
+                          <textarea
+                            rows={4}
+                            placeholder={currentStep === 1 
+                              ? "예: 지문에서 다루는 핵심 개념이나 중심 논지가 지닌 본질적인 의미는 무엇일까?" 
+                              : "예: 그렇다면 그 중심 논지나 문제의식이 발생하는 근본적인 이유는 무엇일까?"}
+                            value={currentQuestion}
+                            onChange={(e) => setCurrentQuestion(e.target.value)}
+                            className="w-full p-3.5 bg-stone-50 border border-stone-300 rounded-xl focus:ring-2 focus:ring-amber-800 outline-none text-sm leading-relaxed select-text"
+                          />
+                        </div>
+
+                        <div className="p-4 bg-amber-50/60 border border-amber-200 rounded-xl space-y-3">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center space-x-1.5 text-xs font-bold text-amber-900">
+                              <Sparkles className="w-4 h-4 text-amber-600" />
+                              <span>질문이 잘 떠오르지 않나요? (AI 발상 힌트)</span>
+                            </div>
+                            <button
+                              onClick={fetchGeminiQuestionHints}
+                              disabled={aiLoading}
+                              className="text-xs px-3 py-1 bg-amber-800 text-white rounded-lg hover:bg-amber-900 font-bold transition flex items-center space-x-1 disabled:opacity-50"
+                            >
+                              {aiLoading ? (
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <span>발상 힌트 생성</span>
+                              )}
+                            </button>
+                          </div>
+
+                          {aiHints.length > 0 && (
+                            <div className="space-y-1.5 pt-1 border-t border-amber-200/60 text-xs text-stone-700">
+                              {aiHints.map((hint, idx) => (
+                                <p key={idx} className="bg-white p-2 rounded-lg border border-amber-200 font-medium cursor-pointer hover:bg-amber-100/50"
+                                   onClick={() => setCurrentQuestion(hint.replace(/^[0-9•\.\s]+/, ''))}>
+                                  💡 {hint}
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          onClick={handleQuestionSubmit}
+                          className="w-full bg-amber-800 hover:bg-amber-900 text-white font-bold py-3.5 rounded-xl transition shadow flex items-center justify-center space-x-2 text-sm"
+                        >
+                          <span>질문 제출 및 답변 작성 단계로 이동</span>
+                          <Send className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+
+                    {subPhase === 'answer' && (
+                      <div className="space-y-5">
+                        <div className="p-4 bg-stone-100 border border-stone-300 rounded-xl space-y-1">
+                          <span className="text-[11px] font-bold text-stone-500 uppercase">내가 방금 한 질문 {currentStep}</span>
+                          <p className="text-sm font-black text-amber-950">"{currentQuestion}"</p>
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className="block text-xs font-bold text-stone-700">
+                            지문의 맥락과 주요 내용을 바탕으로 위 질문에 대한 자신의 생각을 논리적으로 작성하세요. (제한시간 5분)
+                          </label>
+                          <textarea
+                            rows={6}
+                            placeholder="지문의 시대적 배경, 핵심 개념 및 제재, 논리적 흐름 등을 고려하여 근거를 들어 답하세요..."
+                            value={currentAnswer}
+                            onChange={(e) => setCurrentAnswer(e.target.value)}
+                            className="w-full p-3.5 bg-stone-50 border border-stone-300 rounded-xl focus:ring-2 focus:ring-amber-800 outline-none text-sm leading-relaxed select-text"
+                          />
+                        </div>
+
+                        <button
+                          onClick={handleAnswerSubmit}
+                          className="w-full bg-stone-900 hover:bg-stone-800 text-white font-bold py-3.5 rounded-xl transition shadow flex items-center justify-center space-x-2 text-sm"
+                        >
+                          <span>{currentStep < 3 ? '답변 저장 후 다음 꼬리 질문 만들기' : '답변 저장 및 성찰 단계로'}</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+
+                  </div>
+                </div>
+
+              </div>
+            )}
+
+            {/* STAGE 3: REFLECTION & BRANCHING */}
+            {activityStage === 'branching' && (
+              <div className="bg-white rounded-2xl shadow-sm border border-stone-200 p-8 max-w-2xl mx-auto text-center space-y-6">
+                <div className="w-16 h-16 bg-amber-100 rounded-full flex items-center justify-center mx-auto text-amber-800">
+                  <HelpCircle className="w-8 h-8" />
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-xs font-bold text-amber-800 bg-amber-50 px-3 py-1 rounded-full">
+                    3단계 꼬리 질문 탐구 완료
+                  </span>
+                  <h2 className="text-xl font-black text-stone-900">
+                    이 과정이 지문의 주제나 의미를 이해하는 데 도움이 되었나요?
+                  </h2>
+                  <p className="text-xs text-stone-500 leading-relaxed">
+                    스스로 작성한 아래 3단계 질문과 답변을 다시 읽어보며 지문 해석의 깊이가 깊어졌는지 성찰해 보세요.
+                  </p>
+                </div>
+
+                <div className="text-left bg-amber-50/60 border border-amber-200/80 rounded-xl p-4 space-y-3">
+                  <h3 className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                    <BookOpen className="w-4 h-4 text-amber-800" />
+                    <span>내가 작성한 꼬리 질문 및 답변 기록 (Step 1 ~ 3)</span>
+                  </h3>
+                  <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1 text-xs">
+                    {qaLogs.map((log) => (
+                      <div key={log.step} className="p-3 bg-white rounded-xl border border-amber-200/60 shadow-sm space-y-1">
+                        <p className="font-bold text-amber-900">Q{log.step}. {log.question}</p>
+                        <p className="text-stone-700 pl-2.5 border-l-2 border-amber-400">A. {log.answer}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                  <button
+                    onClick={() => handleBranchChoice(true)}
+                    className="p-5 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-300 rounded-2xl text-emerald-950 text-left transition space-y-2 group"
+                  >
+                    <div className="flex items-center justify-between font-extrabold text-base">
+                      <span>네, 이해가 잘 됐습니다!</span>
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 group-hover:scale-110 transition" />
+                    </div>
+                    <p className="text-xs text-emerald-700">
+                      위 내용을 바탕으로 수행평가 글쓰기 추천 가이드를 확인합니다.
+                    </p>
+                  </button>
+
+                  <button
+                    onClick={() => handleBranchChoice(false)}
+                    className="p-5 bg-stone-50 hover:bg-stone-100 border-2 border-stone-300 rounded-2xl text-stone-900 text-left transition space-y-2 group"
+                  >
+                    <div className="flex items-center justify-between font-extrabold text-base">
+                      <span>아직 잘 모르겠어요</span>
+                      <RefreshCw className="w-5 h-5 text-stone-500 group-hover:rotate-180 transition" />
+                    </div>
+                    <p className="text-xs text-stone-500">
+                      심화 보충 꼬리 질문 1회(질문4, 답변4)를 추가 진행하여 더 깊이 탐구합니다.
+                    </p>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* STAGE 4: ESSAY RECOMMENDATION GUIDE */}
+            {activityStage === 'essay_guide' && (
+              <div className="bg-white rounded-2xl shadow-sm border border-stone-200 p-6 md:p-8 space-y-6">
+                <div className="border-b border-stone-100 pb-4">
+                  <span className="text-xs font-bold text-indigo-800 bg-indigo-50 px-3 py-1 rounded-full">
+                    질문-답변 기반 글쓰기 추천 가이드
+                  </span>
+                  <h2 className="text-2xl font-black text-stone-900 mt-2">
+                    내 질문과 답변을 글에 이렇게 활용해 보세요!
+                  </h2>
+                  <p className="text-xs text-stone-500 mt-1">
+                    학생이 직접 만든 질문과 답변을 바탕으로 성찰 글에 활용할 핵심 추천 가이드입니다.
+                  </p>
+                </div>
+
+                <div className="space-y-5">
+                  <div className="p-5 bg-indigo-50/80 border border-indigo-200 rounded-2xl space-y-3 shadow-sm">
+                    <div className="flex items-center justify-between border-b border-indigo-200/60 pb-2.5">
+                      <div className="flex items-center space-x-2 text-xs font-extrabold text-indigo-950">
+                        <Sparkles className="w-4 h-4 text-indigo-600" />
+                        <span>💡 내 Q&A 맞춤 글쓰기 구성 추천 멘트</span>
+                      </div>
+                      {essayFeedbackLoading && (
+                        <span className="text-[11px] text-indigo-600 flex items-center gap-1 font-semibold">
+                          <RefreshCw className="w-3 h-3 animate-spin" /> 가이드 분석 중...
+                        </span>
+                      )}
+                    </div>
+
+                    {essayFeedbackLoading ? (
+                      <div className="py-6 text-center text-xs text-indigo-400 font-medium animate-pulse">
+                        작성한 질문과 답변을 바탕으로 핵심 가이드를 구성하고 있습니다...
+                      </div>
+                    ) : (
+                      <div className="text-xs text-stone-800 leading-relaxed whitespace-pre-line bg-white/90 p-4 rounded-xl border border-indigo-100 font-sans shadow-inner select-text">
+                        {essayFeedback}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="p-4 bg-stone-50 rounded-xl border border-stone-200 space-y-3">
+                    <h3 className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
+                      <BookOpen className="w-4 h-4 text-amber-800" />
+                      <span>내가 작성한 꼬리 질문과 답변 요약</span>
+                    </h3>
+                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1 text-xs">
+                      {qaLogs.map((log) => (
+                        <div key={log.step} className="p-3 bg-white rounded-xl border border-stone-200 shadow-sm space-y-1">
+                          <p className="font-bold text-amber-900">Q{log.step}. {log.question}</p>
+                          <p className="text-stone-700 pl-2.5 border-l-2 border-amber-400">A. {log.answer}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => setActivityStage('essay_write')}
+                    className="w-full bg-indigo-900 hover:bg-indigo-950 text-white font-bold py-4 rounded-xl transition shadow-md flex items-center justify-center space-x-2 text-base"
+                  >
+                    <span>글 쓰러 가기</span>
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* STAGE 5: ESSAY WRITE */}
+            {activityStage === 'essay_write' && (
+              <div className="bg-white rounded-2xl shadow-sm border border-stone-200 p-6 md:p-8 space-y-6">
+                <div className="border-b border-stone-100 pb-4">
+                  <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-full">
+                    최종 성찰 에세이 작성
+                  </span>
+                  <h2 className="text-2xl font-black text-stone-900 mt-2">
+                    고전 읽기 최종 성찰 에세이 작성
+                  </h2>
+                  <p className="text-xs text-stone-500 mt-1">
+                    왼쪽(상단)의 질문·답변과 추천 멘트를 참조하여 자신의 생각을 한 편의 글로 완성해 보세요.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <div className="lg:col-span-5 space-y-4">
+                    <div className="bg-amber-50/70 rounded-2xl p-4 border border-amber-200 shadow-sm space-y-3">
+                      <h3 className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                        <BookOpen className="w-4 h-4 text-amber-800" />
+                        <span>내가 만든 질문 & 답변 참조</span>
+                      </h3>
+                      <div className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1 text-xs">
+                        {qaLogs.map((log) => (
+                          <div key={log.step} className="p-3 bg-white rounded-xl border border-amber-200/80 shadow-sm space-y-1">
+                            <p className="font-bold text-amber-900">Q{log.step}. {log.question}</p>
+                            <p className="text-stone-700 pl-2 border-l-2 border-amber-400">A. {log.answer}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {essayFeedback && (
+                      <div className="bg-indigo-50/70 rounded-2xl p-4 border border-indigo-200 text-xs space-y-2">
+                        <span className="font-bold text-indigo-900 flex items-center gap-1">
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                          글쓰기 추천 멘트 참고
+                        </span>
+                        <p className="text-stone-700 leading-relaxed whitespace-pre-line bg-white/80 p-2.5 rounded-lg border border-indigo-100 font-sans max-h-48 overflow-y-auto select-text">
+                          {essayFeedback}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="lg:col-span-7 space-y-4">
+                    <div className="p-4 bg-amber-50/80 border border-amber-200 rounded-xl space-y-2 text-xs">
+                      <p className="font-bold text-amber-950 flex items-center gap-1.5">
+                        <AlertCircle className="w-4 h-4 text-amber-800" />
+                        <span>작성 지침 및 보안 유의 사항</span>
+                      </p>
+                      <ul className="space-y-1.5 pl-1 list-disc list-inside text-stone-700 leading-relaxed">
+                        <li>
+                          <strong className="text-stone-900">전체 글 구조:</strong> 서론(탐구 계기/문제의식) - 본문(질문·답변 기반 심화 해석) - 결론(중심 논지 정리 및 성찰)의 체계를 갖추어 작성하세요.
+                        </li>
+                        <li>
+                          <strong className="text-stone-900">문단 구분:</strong> 중심 내용이 달라질 때마다 문단을 구별하여 작성하세요.
+                        </li>
+                        <li>
+                          <strong className="text-stone-900">들여쓰기 적용:</strong> 새로운 문단을 시작할 때에는 첫 줄을 들여쓰기(스페이스바 공백 입력)하여 시작하세요.
+                        </li>
+                        <li className="text-emerald-700 font-semibold">
+                          <strong className="text-emerald-800">💡 실시간 자동 보존:</strong> 작성 중 화면을 돌리거나 새로고침되더라도 내용이 안전하게 자동 보존됩니다.
+                        </li>
+                      </ul>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-stone-700 flex justify-between items-center">
+                        <span>성찰 에세이 작성 영역 (600자 이상 작성 권장)</span>
+                        <span className="text-stone-400 font-normal">현재 {essayText.length}자</span>
+                      </label>
+                      <textarea
+                        rows={16}
+                        value={essayText}
+                        onChange={(e) => setEssayText(e.target.value)}
+                        placeholder={`  (새 문단 시작 시 들여쓰기를 하세요)\n\n  서론: 지문에서 다룬 핵심 문제의식이나 첫 질문을 시작으로 고전 탐구를 시작한 계기를 제시합니다...\n\n  본문: 연쇄 질문과 답변을 통해 도출된 핵심 주제, 지문 맥락, 주요 논지 해석을 명확한 근거와 함께 정리합니다...\n\n  결론: 꼬리 질문 탐구 활동을 마친 후 새롭게 깨달은 지문의 중심 의미와 자신의 성찰 소감을 마무리합니다...`}
+                        className="w-full p-4 bg-stone-50 border border-stone-300 rounded-xl focus:ring-2 focus:ring-amber-800 outline-none text-sm leading-relaxed font-sans select-text shadow-inner"
+                      />
+                    </div>
+
+                    <button
+                      onClick={handleFinalSubmission}
+                      className="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-4 rounded-xl transition shadow-md flex items-center justify-center space-x-2 text-base"
+                    >
+                      <Award className="w-5 h-5" />
+                      <span>수행평가 최종 제출하기</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* STAGE 6: SUBMITTED SUCCESS */}
+            {activityStage === 'submitted' && (
+              <div className="bg-white rounded-2xl shadow-sm border border-stone-200 p-8 max-w-lg mx-auto text-center space-y-6">
+                <div className="w-16 h-16 bg-emerald-100 text-emerald-700 rounded-full flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-10 h-10" />
+                </div>
+
+                <div className="space-y-2">
+                  <h2 className="text-2xl font-black text-stone-900">수행평가 제출 완료!</h2>
+                  <p className="text-xs text-stone-500">
+                    학번 <span className="font-bold text-stone-800">{studentId}</span> 학생의 고전읽기 꼬리 질문 탐구 결과물이 교사용 시트에 정상 수합되었습니다.
+                  </p>
+                </div>
+
+                <div className="p-4 bg-stone-50 rounded-xl border border-stone-200 text-xs text-left space-y-2">
+                  <p className="font-bold text-stone-800">제출 정보 확인</p>
+                  <p className="text-stone-600">• 수행 탐구 질문 개수: {qaLogs.length}개</p>
+                  <p className="text-stone-600">• 제출 지문 사진: {passageImgs.filter(Boolean).length}장</p>
+                  <p className="text-stone-600">• 제출 완료 일시: {new Date().toLocaleString('ko-KR', { hour12: false })}</p>
+                </div>
+
+                <button
+                  onClick={resetSessionManually}
+                  className="w-full py-3 bg-stone-100 hover:bg-stone-200 text-stone-800 font-bold text-xs rounded-xl transition"
+                >
+                  새로운 지문으로 다시 진행하기
+                </button>
+              </div>
+            )}
+
+          </div>
+        )}
+
+      </main>
+
+      {/* Footer */}
+      <footer className="bg-white border-t border-stone-200 py-3 text-center text-xs text-stone-400 font-medium">
+        고3 국어 고전읽기 수행평가 도구 | 꼬리를 무는 연쇄 질문 탐구 시스템
+      </footer>
+    </div>
+  );
+}
+
+// 에러 방어막으로 감싸서 무적 패치 적용
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MainApp />
+    </ErrorBoundary>
+  );
+}
